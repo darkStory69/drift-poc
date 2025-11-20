@@ -16,6 +16,11 @@ from basic_drift_no_torch import predict_alert
 # Embedding model
 from sentence_transformers import SentenceTransformer
 
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "localhost")
+OLLAMA_PORT = os.getenv("OLLAMA_PORT", "11434")
+
+OLLAMA_URL = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/generate"
+
 LLM_MODEL = "mistral"        # or "llama3"
 BASELINE_FILE = "artifacts/baseline_embedding.npy"
 HISTORICAL_CSV = "historical_windows.csv"  # created earlier (synthetic if not provided)
@@ -30,7 +35,10 @@ def call_llm(window_text, drift_score, root_causes, recommended_actions, confide
     Calls Ollama local LLM and returns clean JSON ONLY.
     Handles streaming output from Ollama (collects chunks).
     """
-    prompt = f"""
+
+    payload = {
+        "model": LLM_MODEL,
+        "prompt": f"""
 You are Governance Drift Sentinel.
 You MUST return JSON ONLY. No explanation, no markdown, no extra text.
 
@@ -38,36 +46,28 @@ Analyze this governance window:
 
 {window_text}
 
-Here are the ML signals:
-- drift_score (ML or combined): {drift_score}
-- root_causes (ML): {root_causes}
-- recommended_actions (ML): {recommended_actions}
-- confidence (ML): {confidence}
+Signals:
+- drift_score: {drift_score}
+- root_causes: {root_causes}
+- recommended_actions: {recommended_actions}
+- confidence: {confidence}
 
-Return JSON ONLY in this exact format:
+Return ONLY JSON in this exact format:
 
 {{
- "drift_score": <float between 0-1>,
- "root_causes": [<list of strings>],
- "recommended_actions": [<list of strings>],
- "confidence": <float between 0-1>
+ "drift_score": <float>,
+ "root_causes": [<list>],
+ "recommended_actions": [<list>],
+ "confidence": <float>
 }}
-"""
+""",
+        "stream": True
+    }
 
     try:
-        response = requests.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": LLM_MODEL,
-                "prompt": prompt,
-                "temperature": 0.2,
-                "stream": True
-            },
-            stream=True,
-            timeout=120
-        )
+        response = requests.post(OLLAMA_URL, json=payload, timeout=60)
     except Exception as e:
-        print("Error connecting to Ollama. Is ollama running and model pulled? ->", e)
+        print("❌ Error connecting to Ollama:", e)
         raise
 
     full_output = ""
@@ -78,26 +78,22 @@ Return JSON ONLY in this exact format:
             chunk = json.loads(line.decode("utf-8"))
             full_output += chunk.get("response", "")
         except:
-            try:
-                full_output += line.decode("utf-8")
-            except:
-                pass
+            full_output += line.decode("utf-8", errors="ignore")
 
     raw = full_output.strip()
 
+    # Clean out code blocks if present
     if "```" in raw:
-        pieces = raw.split("```")
-        for p in pieces:
-            if "{" in p and "}" in p:
-                raw = p.replace("json", "").strip()
-                break
+        raw = raw.replace("```json", "").replace("```", "").strip()
 
     try:
         return json.loads(raw)
-    except:
+    except Exception as e:
         print("❌ LLM returned invalid JSON:")
         print(raw)
-        raise
+        raise e
+
+
 
 def get_embedding(text: str):
     return embedder.encode([str(text)], show_progress_bar=False)[0]

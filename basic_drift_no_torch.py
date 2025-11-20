@@ -27,7 +27,6 @@ RANDOM_SEED = 42
 random.seed(RANDOM_SEED)
 np.random.seed(RANDOM_SEED)
 
-# ---------- synthetic dataset (if you don't have CSV) ----------
 CSV = "historical_windows.csv"
 def create_synthetic_csv(path: str, n: int = 60):
     rows = []
@@ -46,7 +45,6 @@ def create_synthetic_csv(path: str, n: int = 60):
             parts.append("Normal operations; no obvious governance issues")
         text = " | ".join(parts)
 
-        # heuristic drift label
         drift = min(1.0, 0.02 + (skips/100)*3.5 + emerg*0.08 + (after/100)*4.0 + random.gauss(0,0.03))
         # choose causes
         causes = []
@@ -82,7 +80,6 @@ else:
     df = pd.read_csv(CSV)
     print(f"Loaded {CSV} with {len(df)} rows")
 
-# ---------- prepare features ----------
 texts = df["window_text"].astype(str).tolist()
 tfidf = TfidfVectorizer(max_features=1024, stop_words="english")
 X_text = tfidf.fit_transform(texts).toarray()
@@ -96,7 +93,6 @@ df["root_causes_list"] = df["root_causes_label"].fillna("").apply(lambda s: [x f
 mlb = MultiLabelBinarizer()
 y_multi = mlb.fit_transform(df["root_causes_list"])
 
-# ---------- train small models ----------
 X_train, X_test, ytrain_reg, ytest_reg, ytrain_multi, ytest_multi = train_test_split(
     X, y_reg, y_multi, test_size=0.2, random_state=RANDOM_SEED
 )
@@ -113,18 +109,16 @@ if ytrain_multi.shape[1] > 0 and ytrain_multi.sum() > 0:
 else:
     print("No root-cause labels found. Classifier skipped.")
 
-# ---------- utility: map causes -> recs ----------
 RECOMM_MAP = {
     "approval_bypass": ["Enforce second approver for critical CIs", "Add approval gating rules"],
     "emergency_flag_misuse": ["Mandatory CAB notification when emergency flag=true", "Require justification for emergency flag"],
     "after_hours_approvals": ["Block after-hours approvals without on-call tag", "Add after-hours approval review"]
 }
 
-# ---------- prediction helper ----------
 def predict_alert(window_text: str,
-                  skipped_approvals_delta: float,
-                  emergency_without_CAB_count: int,
-                  after_hours_critical_delta: float) -> Dict[str, Any]:
+                skipped_approvals_delta: float,
+                emergency_without_CAB_count: int,
+                after_hours_critical_delta: float) -> Dict[str, Any]:
     vec_text = tfidf.transform([window_text]).toarray()
     Xr = np.hstack([vec_text, np.array([[skipped_approvals_delta, emergency_without_CAB_count, after_hours_critical_delta]])])
     pred_drift = float(reg.predict(Xr)[0])
@@ -134,11 +128,9 @@ def predict_alert(window_text: str,
     cause_conf = {}
     if clf is not None:
         proba = clf.predict_proba(Xr)
-        # sklearn multioutput classifier returns list per class
         try:
             class_probs = [float(p[0][1]) if p.shape[1] > 1 else float(p[0][0]) for p in proba]
         except Exception:
-            # fallback if shape differs
             class_probs = [float(p[0]) for p in proba]
         label_probs = list(zip(mlb.classes_, class_probs))
         label_probs.sort(key=lambda x: x[1], reverse=True)
@@ -171,7 +163,6 @@ def predict_alert(window_text: str,
     }
     return res
 
-# ---------- save artifacts ----------
 os.makedirs("artifacts", exist_ok=True)
 joblib.dump(tfidf, "artifacts/tfidf.joblib")
 joblib.dump(reg, "artifacts/regressor.joblib")
@@ -180,7 +171,6 @@ if clf is not None:
 joblib.dump(mlb, "artifacts/mlb.joblib")
 print("Saved artifacts to ./artifacts/")
 
-# ---------- demo ----------
 if __name__ == "__main__":
     sample = "TL approver skipped in 12% of changes | 6 emergency changes with no CAB note | After-hours approvals for Critical CIs increased by 10%"
     out = predict_alert(sample, skipped_approvals_delta=12.0, emergency_without_CAB_count=6, after_hours_critical_delta=10.0)
